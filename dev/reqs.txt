@@ -1,0 +1,538 @@
+Autocourse — Project Requirements (Single Source of Truth)
+
+This document is the authoritative spec for building the Autocourse MVP. If a detail isn’t in here, it’s out of scope. Keep the system small, deterministic, and debuggable. All modules are simple, functional-style Python scripts with clear inputs/outputs and no hidden state.
+
+1) Executive Summary
+
+Goal: One-click generation of a complete course (Markdown → optional PDF), using strictly quote-grounded micro-generations from user-provided references (textbooks, notes). The pipeline is stateless per task, crash-resumable, and repeatable.
+
+Primary user flow:
+
+Provide course title + upload references (.pdf, .txt).
+
+App ingests references → builds a local corpus (JSONL) + tiny index.
+
+App generates a quote-only outline from that corpus (no outside knowledge).
+
+App expands the outline into atomic tasks (summaries, equations, examples, lecture script, whiteboard notes).
+
+App runs each task as a single LLM call with strict JSON and citations, persists artifacts, and resumes on crash.
+
+App assembles artifacts into course.md and (if pandoc present) course.pdf.
+
+LLM provider: OpenAI only for MVP (via llm.py). Later providers can be added by swapping llm.py.
+
+2) Scope (In) and Non-Goals (Out)
+
+In scope (MVP):
+
+Local single-user app (CLI first; optional thin GUI).
+
+Ingestion of .pdf and .txt to a local corpus (no external vector DB).
+
+Deterministic retrieval (keyword scoring; no embeddings).
+
+Quote-only prompt discipline + JSON schema enforcement.
+
+Crash-safe runs with manifest.json and progress.json.
+
+Output: Markdown (always) and PDF (when pandoc is available).
+
+Minimal tests (unit + integration) to verify the pipeline.
+
+Out of scope (MVP):
+
+Multi-user server, accounts, or SSO.
+
+Cloud storage, multi-tenancy, or background jobs.
+
+Advanced math verification beyond minimal sanity checks.
+
+LTI/Canvas integration.
+
+Fancy GUI frameworks; keep GUI minimal or skip entirely in first pass.
+
+3) High-Level Architecture
+
+Main control flow
+
+main.py → state_machine.run()
+  INIT → INGEST → OUTLINE → TASKS → GENERATE → VALIDATE → ASSEMBLE → EXPORT → DONE
+
+
+Core modules
+
+llm.py — single provider client (OpenAI).
+
+config.py — resolve paths, create run directories, atomic file I/O.
+
+preprocessing.py — ingest references → corpus.jsonl + index.json.
+
+retriever.py — deterministic top-K chunk fetch for grounding.
+
+processing_outline.py — quote-only outline generation + validation.
+
+manifest.py — expand outline → flat ordered task list with output paths.
+
+processing.py — generator loop (prompt render → LLM → decode/validate → write artifact → update progress).
+
+assembler.py — stitch artifacts → course.md; optional pandoc → course.pdf.
+
+state_machine.py — state enum + progress persistence + orchestration.
+
+Prompts live in /prompts/*.json (one per task type).
+
+4) Directory Layout (at repo root)
+/autocourse
+  main.py
+  llm.py
+  config.py
+  preprocessing.py
+  retriever.py
+  processing_outline.py
+  manifest.py
+  processing.py
+  assembler.py
+  state_machine.py
+  prompts/
+    outline.json
+    concept_summary.json
+    eq_explain.json
+    whiteboard.json
+    lecture_script.json
+    example.json
+  references/            # user drops .pdf/.txt here (input)
+  courses/               # each run creates its own subfolder here
+    <slug>/
+      corpus/
+        corpus.jsonl
+        index.json
+      working/           # per-task artifacts (JSON)
+        ... arbitrarily nested by section/unit/...
+      outputs/
+        course.md
+        course.pdf (optional)
+      manifest.json
+      progress.json
+
+
+Note: There is no separate “courses_structure system” file in the app. config.py generates a new run folder (slug) per execution under /courses/.
+
+5) Data Contracts (Canonical Schemas)
+5.1 Corpus (JSONL; one chunk per line)
+{"id":"doc1_p023-025_c003","doc":"classical_mech.pdf","pages":[23,25],"text":"...exact extracted text..."}
+
+5.2 Index (JSON)
+{"velocity":["doc1_p023-025_c003","doc2_p010-011_c001"], "...": ["..."]}
+
+
+Tokenization: lowercase a-z words, drop small stopword list.
+
+5.3 Manifest (JSON)
+{
+  "course_title": "Classical Mechanics",
+  "tasks": [
+    {
+      "id": "sec1.unitA.summary",
+      "type": "concept_summary",
+      "sources": ["doc1_p023-025_c003","doc1_p026-026_c004"],
+      "vars": {"unit_title":"Displacement & Velocity"},
+      "out": "courses/<slug>/working/sec1/unitA/summary.json"
+    },
+    {
+      "id": "sec1.unitA.eq.inst_velocity",
+      "type": "eq_explain",
+      "sources": ["doc1_p023-025_c003"],
+      "vars": {"equation":"v(t)=dx/dt","equation_id":"inst_velocity"},
+      "out": "courses/<slug>/working/sec1/unitA/eq_inst_velocity.json"
+    }
+  ]
+}
+
+5.4 Progress (JSON)
+{
+  "run_id": "2025-10-03T12:00:00Z",
+  "state": "GENERATE",
+  "last_index": 7,
+  "statuses": {"sec1.unitA.summary":"done","sec1.unitA.eq.inst_velocity":"done"},
+  "errors":   {"sec1.unitA.example1":"missing sources"}
+}
+
+5.5 Artifacts (task outputs; JSON)
+
+concept_summary
+
+{
+  "id":"sec1.unitA",
+  "key_points":["...","..."],
+  "definitions":[{"term":"...","def":"..."}],
+  "common_confusions":["..."],
+  "sources":["doc1_p023-025_c003"]
+}
+
+
+eq_explain
+
+{
+  "id":"inst_velocity",
+  "name":"Instantaneous velocity",
+  "meaning":"...",
+  "assumptions":["..."],
+  "derivation":["step1","step2"],
+  "pitfalls":["..."],
+  "gaps":[],
+  "sources":["doc1_p023-025_c003"]
+}
+
+
+whiteboard (semi-symbolic notes to write)
+
+{
+  "id":"sec1.unitA.whiteboard",
+  "bullets":["\\(v=dx/dt\\): defn","Example setup: ...","Edge case: ..."],
+  "sources":["doc1_p023-025_c003"]
+}
+
+
+lecture_script (spoken)
+
+{
+  "id":"sec1.unitA.script",
+  "script":"Paragraphs of concise lecture text...",
+  "sources":["doc1_p023-025_c003"]
+}
+
+
+example
+
+{
+  "id":"sec1.unitA.example1",
+  "problem":"Markdown with LaTeX...",
+  "solution_steps":["1) ...","2) ..."],
+  "final_answer":"...",
+  "checks":["dimensional","limiting-case"],
+  "sources":["doc1_p023-025_c003"]
+}
+
+
+Invalid output fallback (any type):
+
+{"todo":"reason for failure (parse/validation/support)", "sources":[]}
+
+6) State Machine
+
+States: INIT → INGEST → OUTLINE → TASKS → GENERATE → VALIDATE → ASSEMBLE → EXPORT → DONE
+
+Transitions & responsibilities
+
+INIT: ensure OPENAI_API_KEY, resolve run paths, create courses/<slug> skeleton; write initial progress.json.
+
+INGEST: preprocessing.ingest_references() → corpus.jsonl, index.json; update progress.
+
+OUTLINE:
+
+If user provided outline.yaml (optional), parse + quantize to elemental blocks with citations (if possible).
+
+Else: processing_outline.generate_outline() using retriever top-K chunks; enforce sources per node.
+
+TASKS: manifest.expand_manifest() → write manifest.json.
+
+GENERATE: processing.run_all() over manifest tasks; per task: prompt render → LLM → decode/repair → write artifact → mark status.
+
+VALIDATE: Inlined in processing.run_all(); schema + source presence. If fail → write {todo:...} and mark error.
+
+ASSEMBLE: assembler.stitch() → outputs/course.md with clear Lecture Script (read) and Board Notes (write) per unit.
+
+EXPORT: if pandoc in PATH → course.pdf. Else skip.
+
+DONE: leave artifacts and outputs; log summary.
+
+Crash resume: On startup, read progress.json + check file existence. Continue at the first task without "done" status (existence double-checks integrity). All writes are atomic (.tmp → os.replace).
+
+7) Module Responsibilities & Required Functions
+7.1 llm.py
+
+chat_json(system:str, user:str, model:str, seed:int, temperature:float, max_tokens:int) -> dict
+
+Uses OpenAI Chat Completions with response_format={"type":"json_object"}.
+
+One repair pass (strip backticks/trailing commas) before failing.
+
+Stateless: Do not pass prior messages from other tasks.
+
+7.2 config.py
+
+resolve_paths(root:str) -> dict
+
+new_course_run(course_title:str) -> RunPathsDict
+
+atomic_write(path:str, text:str) -> None
+
+read_json(path:str) -> dict | None
+
+write_json(path:str, data:dict) -> None (atomic)
+
+7.3 preprocessing.py
+
+ingest_references(ref_dir:str, corpus_dir:str) -> dict
+
+Extract text from PDFs (default pdfminer.six; MIT license).
+
+Chunk to ~800–1200 tokens with page spans.
+
+Write corpus.jsonl, then build index.json (token→chunk_ids).
+
+7.4 retriever.py
+
+retrieve(index_path:str, corpus_path:str, terms:list[str], k:int=12) -> list[ChunkDict]
+
+Score by term frequency; bias chunks with heading-like lines; tie-break shorter chunk length.
+
+7.5 processing_outline.py
+
+generate_outline(course_title:str, corpus_paths:dict, prompts_dir:str, model_cfg:dict) -> OutlineDict
+
+Build seed terms from title (and optional user query).
+
+Retrieve K chunks; build quote-only prompt; call LLM.
+
+Validate: each section/unit must have non-empty sources that map to real chunk IDs.
+
+7.6 manifest.py
+
+expand_manifest(outline:dict, run_paths:dict) -> ManifestDict
+
+Create deterministic ordered tasks: concept_summary, eq_explain (per equation found in outline, if any), whiteboard, lecture_script, example (1–2).
+
+Write manifest.json.
+
+7.7 processing.py
+
+run_all(manifest:dict, run_paths:dict, prompts_dir:str, model_cfg:dict) -> None
+
+For each task:
+
+If out exists and status == done, skip.
+
+Build prompt (insert only retrieved quote chunks in sources).
+
+llm.chat_json() → parse; if parse fails, repair once; else write {todo:...}.
+
+Validate task payload shape and that sources are present (non-empty).
+
+atomic_write(out, json), update progress.json (last_index, statuses).
+
+7.8 assembler.py
+
+stitch(manifest:dict, run_paths:dict, template_path:str) -> str → returns path to course.md
+
+export_pdf(md_path:str, pdf_path:str) -> bool (subprocess pandoc; return False if not found)
+
+7.9 state_machine.py
+
+run(course_title:str, model_cfg:dict, prompts_dir:str, references_dir:str) -> None
+
+Drives the states in order, persisting progress.json after each stage.
+
+8) Prompting Conventions
+
+JSON templates in /prompts/*.json with fields:
+
+system (short, strict)
+
+user_template (accepts substitutions: quoted chunks, variables)
+
+defaults (temperature, seed, max_tokens)
+
+Quote-only discipline:
+
+Outline and downstream tasks must use only quoted text from retrieved chunks.
+
+Require a sources list in every artifact. If missing → mark todo.
+
+Generation parameters: default temperature = 0.1, seed = fixed, max_tokens ~ 1200 per task (tune later).
+
+9) Retrieval Rules
+
+Chunking: 800–1200 tokens; preserve page spans; chunk IDs stable per ingest.
+
+Scoring: simple TF sum over query terms; +bias for heading lines; deterministic sort.
+
+K: default 12 for outline; 6–8 for downstream tasks.
+
+No embeddings in MVP. Keep it transparent and easy to debug.
+
+10) Validation & Error Handling
+
+Parsing: strict json.loads. If fail, do one repair pass (strip code fences/backticks and obvious trailing commas).
+
+Schema check: required fields per type; sources must be non-empty and valid chunk IDs.
+
+If still invalid: write { "todo": "reason" , "sources":[] } and set status "error".
+
+Never block pipeline on a bad task; assembly must still produce course.md (with visible TODOs).
+
+Atomic writes everywhere.
+
+11) Configuration & Runtime
+
+Environment: OPENAI_API_KEY.
+
+Model cfg (in-code or small YAML):
+
+model: e.g., "gpt-4o-mini" (or your chosen OpenAI model)
+
+temperature: default 0.1
+
+seed: e.g., 12345
+
+max_tokens: default 1200
+
+export_pdf: true|false
+
+CLI usage:
+
+python main.py --title "Classical Mechanics"
+
+Optionally: --prompts ./prompts --references ./references
+
+12) CLI / (Optional) GUI Requirements
+
+CLI (MVP primary):
+
+Required: --title.
+
+Optional: --prompts, --references, --model, --export-pdf.
+
+Writes run slug under /courses/.
+
+GUI (optional thin Tkinter):
+
+Fields: Course title; model/temperature/seed; buttons to add .txt/.pdf into /references; “Generate” button; progress log; “Open folder” and “Open Markdown/PDF”.
+
+13) Persistence, Resume, and Idempotency
+
+Run slug: slugify(title)-YYYYMMDD-HHMM-<short-hash>.
+
+Progress: progress.json updated after each task/artifact write.
+
+Resume: On start, read progress + existence of out files; continue from the first not-done task.
+
+Cache: The artifact file itself is the cache. For extra safety, you MAY include a hash field per artifact based on (prompt+vars+model+seed), but not required for MVP.
+
+14) Performance & Limits
+
+Keep prompts small: cap quoted text (e.g., ≤ 600–900 tokens).
+
+K retrieval: 12 for outline; 6–8 for others.
+
+Expect total token usage per course in the low hundreds of thousands (cheap).
+
+PDFs can be large; prefer Markdown as canonical output.
+
+15) Security & Privacy
+
+No student data; references are faculty-provided content.
+
+API key read from env (do not hardcode, do not log).
+
+All processing local to the machine; no cloud storage by default.
+
+If adding GUI input for keys, do not store unless explicitly requested; otherwise use env only.
+
+16) Dependencies
+
+Required (MVP):
+
+openai>=1.0
+
+pdfminer.six>=20221105 (MIT; preferred over PyMuPDF for licensing)
+
+jinja2>=3.1
+
+pyyaml>=6.0 (optional; only if you add YAML; otherwise skip)
+
+python-dotenv>=1.0 (optional; for local .env convenience)
+
+Optional:
+
+pypandoc (or call pandoc via subprocess if installed)
+
+External binary (optional):
+
+pandoc + LaTeX engine (for PDF). If absent, skip PDF.
+
+17) Testing & Acceptance
+
+Unit (fast):
+
+llm.py smoke: returns valid dict from a trivial “echo JSON” prompt.
+
+preprocessing: small PDF+txt → nonempty corpus.jsonl with plausible page spans; index.json keys exist.
+
+retriever: deterministic top-K results for fixed query.
+
+processing_outline: rejects outline JSON missing sources or with invalid chunk IDs.
+
+Integration:
+5. Dry-run with stub LLM: inject canned JSON responses; run full pipeline to course.md; compare to golden file.
+6. Crash-resume: kill after N tasks; rerun; ensure it resumes at N+1.
+7. No-pandoc path: ensure pipeline finishes and course.md exists when pandoc absent.
+
+Acceptance criteria:
+
+Running python main.py --title "X" with at least one .txt or .pdf in /references produces a complete course.md with both Lecture Script and Board Notes sections for all units; any missing/invalid pieces are explicit TODOs; PDF produced when pandoc is present; reruns create a new run slug and do not overwrite prior runs.
+
+18) Packaging & Distribution
+
+MVP: Run as CLI (fastest to ship).
+
+Desktop bundle (optional): PyInstaller --onefile --windowed for GUI variant.
+
+Cross-platform target: Windows 10+, macOS 13+.
+
+No installers required for MVP; a single binary or a run.bat/run.command is sufficient.
+
+19) Future Extensions (clearly after MVP)
+
+Provider switch (Claude) by swapping llm.py.
+
+TF-IDF/BM25 retriever while keeping the same interface.
+
+Dimension checks via pint/sympy for equations.
+
+Minimal web UI over a local HTTP server.
+
+Single-tenant Docker appliance (department edition).
+
+Licensing check + token accounting.
+
+20) Glossary
+
+Chunk: A contiguous excerpt of text (800–1200 tokens) with page spans.
+
+Quote-only: Prompts include only quoted chunks; outputs must cite chunk IDs.
+
+Task: One micro-generation (summary, equation explanation, example, etc.).
+
+Artifact: JSON output of a single task.
+
+Manifest: Ordered list of tasks with sources and output paths.
+
+Progress: Run state + per-task statuses to support resume.
+
+21) Enforcement Rules (do not violate)
+
+No multi-turn chat memory. Every LLM call is stateless.
+
+Every artifact must include non-empty sources referencing real chunk IDs (except todo fallback).
+
+One repair pass only; then continue the pipeline.
+
+All writes are atomic. No partial file corruption.
+
+Keep modules under ~200 LOC where possible; pure functions; no hidden globals.
+
+End of Requirements
+
+If the code you write adheres to this file, you will produce a working Autocourse MVP that is deterministic, grounded, resumable, and easy to maintain.

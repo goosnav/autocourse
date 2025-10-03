@@ -1,0 +1,68 @@
+autocourse{
+    readme.txt
+    main.py # main orchestrator
+    manifest.json # filepaths
+    app{ # core app elements
+        __init__.py
+        config.py
+        llm.py 
+        gui.py # app gui
+        app.py # generates Mac/Windows/Linux executables via PyInstaller or Docker
+    }
+    state_machine{ # tracks state, directs course generation
+        __init__.py
+        progress.json # generated states from course outline
+        state.py # interprets current state & records in progress.json
+        outline_generator.py # sequence for generating course outline & state map (progress.json)
+        written_notes.py # sequence for generating written notes 
+        lecture_script.py # sequence for generating spoken lecture scripts
+    }
+    processing{ # for interpreting/producing json prompts, md files, pdfs
+        __init__.py
+        orchestrator.py # coordinates processing & decides next step  
+        encoder.py # generates .json llm prompts
+        decoder.py # extracts useful information from .json files
+        packager.py # packs useful information into usable files (.md or .pdf)
+    }
+    prompts{ # engineered prompts for course element generation 
+        outline.json
+        equation.json
+        derivation.json
+        example.json
+        whiteboard.json
+        python_example.json
+        lecture_script.json
+    }
+    course{ # generated file repository
+        references{ # additional context for fine-tuning prompts
+            context.txt
+        }
+        working_files{ # generated directory for .json storage
+            subject{
+                topic{
+                    subtopic{
+                        section{
+                            subsection{
+
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        output_files{ # generated directory for produced output .md. .py, & .pdf files
+            # each topic has a unique .md file, .py files, and .pdf files. User can manually correct each  
+            subject{
+                topic{
+                    subtopic{
+                        section{
+                            subsection{
+                                
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

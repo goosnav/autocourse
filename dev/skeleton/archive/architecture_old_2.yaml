@@ -1,0 +1,65 @@
+project:
+  name: "autocourse"
+  version: "1.0.0"
+  description: "An AI-powered application to generate comprehensive courses on any subject."
+  copyright: "TM & Copyright 2025 Goosnav LLC"
+
+structure:
+  - dir: src
+    children:
+      - file: readme.txt
+      - file: main.py
+        note: "Application entry point"   # main orchestrator
+      - file: manifest.json               # filepaths
+      - dir: app
+        children:
+          - file: __init__.py
+          - file: config.py
+          - file: llm.py
+          - file: gui.py                  # app gui
+          - file: app.py                  # builds executables
+      - dir: state_machine
+        children:
+          - file: __init__.py
+          - file: progress.json           # generated states from course outline
+          - file: state.py                # interprets current state & records in progress.json
+          - file: orchestrator.py         # coordinates processing & next step
+          - file: encoder.py              # generates .json prompts
+          - file: decoder.py              # extracts info from .json
+          - file: packager.py             # outputs .md/.pdf/.py
+      - dir: prompts
+        children:
+          - file: outline.json
+          - file: equation.json
+          - file: derivation.json
+          - file: example.json
+          - file: whiteboard.json
+          - file: python_example.json
+          - file: lecture_script.json
+      - dir: course                       # generated file repository
+        children:
+          - dir: references               # additional context for fine-tuning prompts
+            children:
+              - file: context.txt
+          - dir: working_files            # generated directory for .json storage
+            children: 
+              - dir: subject
+                children:
+                  - dir: topic
+                    children:
+                      - dir: subtopic
+                        children:
+                          - dir: section
+                            children:
+                              - dir: subsection
+          - dir: output_files             # generated directory for produced output .md. .py, & .pdf files
+            children:                     # each topic has a unique .md file, .py files, and .pdf files. User can manually correct each  
+              - dir: subject
+                children:
+                  - dir: topic
+                    children:
+                      - dir: subtopic
+                        children:
+                          - dir: section
+                            children:
+                              - dir: subsection
